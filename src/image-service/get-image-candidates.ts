@@ -80,7 +80,8 @@ export function getImageCandidates(
   if (resource.service) {
     // Embedded API 3 services may omit dimensions; use the image's dimensions
     // to retain its aspect ratio without modifying the shared service object.
-    const services = (resource.service as any[]).map((service) =>
+    const rawServices = Array.isArray(resource.service) ? resource.service : [resource.service];
+    const services = (rawServices as any[]).map((service) =>
       isImage3(service) && resource.width && resource.height
         ? { ...service, width: service.width || resource.width, height: service.height || resource.height }
         : service
