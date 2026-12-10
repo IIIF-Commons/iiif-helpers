@@ -1,6 +1,6 @@
 import { canonicalServiceUrl, fixedSizesFromScales, isImageService, supportsCustomSizes } from "@iiif/parser/image-3";
 import type { ImageService } from "@iiif/parser/presentation-3/types";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
   getCustomSizeFromService,
   getFixedSizeFromImage,
@@ -16,6 +16,30 @@ import {
 } from "../src/image-service";
 
 describe("image utilities", () => {
+  test("shares a pending info request, including across canonical URL aliases, and retries after failure", async () => {
+    const id = "https://example.org/iiif/image";
+    const resource = { id, width: 300, height: 200 };
+    const loader = new ImageServiceLoader();
+    const failure = new Error("Unavailable");
+    const fetch = vi
+      .spyOn(loader, "fetch")
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ...resource, type: "ImageService3", profile: "level1" })));
+
+    const first = loader.loadService(resource);
+    const duplicate = loader.loadService({ ...resource, id: id + "/info.json" }, true);
+    const direct = loader.fetchService(id + "/info.json");
+    const result = await Promise.allSettled([first, duplicate, direct]);
+    expect(result).toEqual(Array(3).fill({ status: "rejected", reason: failure }));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(loader.fetchingCount).toBe(0);
+
+    const [service, sameService] = await Promise.all([loader.loadService(resource), loader.loadService(resource)]);
+    expect(service).toBe(sameService);
+    expect(loader.loadServiceSync(resource)).toBe(service);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   describe("imageSizesMatch", () => {
     test("lengths dont match - early exit check", () => {
       expect(imageSizesMatch([], [{ height: 100, width: 120 }])).toEqual(false);
