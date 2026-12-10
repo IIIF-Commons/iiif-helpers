@@ -85,6 +85,7 @@ export class ImageServiceLoader {
   };
 
   fetchingCount = 0;
+  private readonly pendingFetches = new Map<string, Promise<LoadedImageService>>();
 
   imageServices: {
     [k: string]: LoadedImageService;
@@ -335,22 +336,24 @@ export class ImageServiceLoader {
       throw new Error("Fetching is not enabled");
     }
 
-    const json = (await this.fetch(serviceUrl).then((service) => service.json())) as ImageService;
+    const existing = this.pendingFetches.get(serviceUrl);
+    if (existing) return existing;
 
-    if (!json.id && (json as any)["@id"]) {
-      json.id = (json as any)["@id"];
-    }
-
-    if (json.id !== serviceId) {
-      json.id = serviceId;
-      if (json["@id"]) {
-        json["@id"] = serviceId;
-      }
-    }
-
-    this.imageServices[serviceUrl] = Object.assign(json, { real: true });
-
-    return this.imageServices[serviceUrl]!;
+    const pending = this.fetch(serviceUrl)
+      .then((response) => response.json() as Promise<ImageService>)
+      .then((json) => {
+        if (!json.id && json["@id"]) json.id = json["@id"];
+        if (json.id !== serviceId) {
+          json.id = serviceId;
+          if (json["@id"]) json["@id"] = serviceId;
+        }
+        const loaded = Object.assign(json, { real: true });
+        this.imageServices[serviceUrl] = loaded;
+        return loaded;
+      })
+      .finally(() => this.pendingFetches.delete(serviceUrl));
+    this.pendingFetches.set(serviceUrl, pending);
+    return pending;
   }
 
   async fetch(input: RequestInfo, init?: RequestInit): Promise<Response> {
@@ -367,6 +370,12 @@ export class ImageServiceLoader {
    *       for the prediction engine to kick in.
    */
   async loadService(resource: ImageServiceRequest, forceFresh = false): Promise<ImageService> {
+    const id = getId(resource);
+    // This is an authoritative request already on the wire. Consumers of the
+    // same service should share it without waiting for another throttle slot.
+    const pending = this.pendingFetches.get(canonicalServiceUrl(id));
+    if (pending) return pending;
+
     if (!this.config.disableThrottling) {
       let running = true;
       while (running) {
@@ -379,7 +388,7 @@ export class ImageServiceLoader {
       }
     }
 
-    const imageServer = this.knownImageServers[getImageServerFromId(getId(resource))];
+    const imageServer = this.knownImageServers[getImageServerFromId(id)];
     if (imageServer && !imageServer.malformed && !forceFresh) {
       // We have a known image server, let wait for it.
       await imageServer.result;
@@ -393,8 +402,12 @@ export class ImageServiceLoader {
 
     this.fetchingCount++;
     // Fetch a real copy of the image service.
-    const serviceJson = await this.fetchService(getId(resource), forceFresh);
-    this.fetchingCount--;
+    let serviceJson: LoadedImageService;
+    try {
+      serviceJson = await this.fetchService(id, forceFresh);
+    } finally {
+      this.fetchingCount--;
+    }
 
     if (serviceJson.real) {
       this.sample(serviceJson, resource);
