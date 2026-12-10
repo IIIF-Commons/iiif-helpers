@@ -170,6 +170,60 @@ describe("Image API candidate regressions", () => {
     expect(tiles[0]!.scaleFactors).toEqual([1, 16, 2, 4, 8]);
   });
 
+  test("handles a single non-array embedded service object on a resource", () => {
+    const api2Candidates = getImageCandidates(
+      {
+        id: "https://example.org/original.jpg",
+        type: "Image",
+        width: 1200,
+        height: 800,
+        service: {
+          "@context": "http://iiif.io/api/image/2/context.json",
+          "@id": "https://example.org/image-v2",
+          profile: "http://iiif.io/api/image/2/level1.json",
+          sizes: [{ width: 300, height: 200 }],
+        },
+      } as any,
+      false,
+      new ImageServiceLoader({ enableFetching: false })
+    );
+    expect(pickBestFromCandidates({ width: 300, height: 200 }, [() => api2Candidates]).best).toMatchObject({
+      id: "https://example.org/image-v2/full/300,/0/default.jpg",
+      width: 300,
+      height: 200,
+    });
+
+    const api3Candidates = getImageCandidates(
+      {
+        id: "https://example.org/original.jpg",
+        type: "Image",
+        width: 2000,
+        height: 1000,
+        service: {
+          id: "https://example.org/image-v3",
+          type: "ImageService3",
+          profile: "level1",
+          tiles: [{ width: 512, scaleFactors: [1, 2, 4] }],
+        },
+      } as any,
+      false,
+      new ImageServiceLoader({ enableFetching: false })
+    );
+    expect(pickBestFromCandidates({ width: 256, height: 256 }, [() => api3Candidates]).best).toMatchObject({
+      id: "https://example.org/image-v3/full/256,128/0/default.jpg",
+      width: 256,
+      height: 128,
+    });
+
+    const directCandidates = getImageCandidatesFromService({
+      id: "https://example.org/image-direct",
+      type: "ImageService3",
+      profile: "level0",
+      sizes: [{ width: 252, height: 189 }],
+    } as any);
+    expect(directCandidates).toMatchObject([{ version: 3, width: 252, height: 189 }]);
+  });
+
   test("fits the full image inside a rectangular tile's width and height", () => {
     expect(
       getSmallestScaleFactorAsSingleImage({
